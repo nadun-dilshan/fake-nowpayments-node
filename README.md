@@ -2,7 +2,7 @@
 
 A local fake NowPayments API server for integration testing your Go payment service.
 
-**Key feature: AUTO-FLOW** — when enabled (default), every deposit and payout automatically walks through the full NowPayments status lifecycle and fires real IPN webhooks to your payment service. No manual triggering needed.
+**Key feature: AUTO-FLOW** — when enabled (default), deposits automatically fire a confirming webhook and a final webhook, and payouts automatically fire their final webhook after verification. No manual triggering needed.
 
 ---
 
@@ -36,17 +36,14 @@ Your payment-service          fake-nowpayments
         │ POST /v1/invoice ─────────▶ creates invoice
         │ ◀──── { id, invoice_url } ─│
         │                           │
-        │                      [3s] │ fires webhook: status=confirming
-        │ POST /api/nowpayment/webhook ◀───────────────
-        │                           │
-        │                      [4s] │ fires webhook: status=confirmed
-        │ POST /api/nowpayment/webhook ◀───────────────
-        │                           │
-        │                      [2s] │ fires webhook: status=sending
-        │                      [3s] │ fires webhook: status=finished ← AddBalance here
+  │                      [3s] │ fires webhook: status=confirming
+  │ POST /api/nowpayment/webhook ◀───────────────
+  │                           │
+  │                      [8s] │ fires webhook: status=finished ← AddBalance here
 ```
 
 Same automatic flow for payouts after `POST /v1/payout` + `POST /v1/payout/:id/verify`.
+The payout webhook delay is configurable; the final webhook carries the configured payout status.
 
 ---
 
@@ -55,20 +52,14 @@ Same automatic flow for payouts after `POST /v1/payout` + `POST /v1/payout/:id/v
 | Variable | Default | Description |
 |---|---|---|
 | `PORT` | `4000` | Server port |
-| `TARGET_WEBHOOK_URL` | `http://localhost:8099/api/nowpayment/webhook` | Deposit IPN target |
-| `TARGET_PAYOUT_WEBHOOK_URL` | `http://localhost:8099/api/nowpayment/payout-webhook` | Payout IPN target |
+| `DEPOSIT_WEBHOOK_URL` | `http://localhost:8099/api/nowpayment/webhook` | Deposit IPN target |
+| `PAYOUT_WEBHOOK_URL` | `http://localhost:8099/api/nowpayment/payout-webhook` | Payout IPN target |
 | `IPN_SECRET` | `` | HMAC-SHA512 secret (blank = no signing) |
-| `AUTO_FLOW` | `true` | Auto-progress status & fire webhooks |
-| `DEFAULT_DEPOSIT_OUTCOME` | `finished` | `finished \| failed \| expired \| partially_paid` |
-| `DEFAULT_PAYOUT_OUTCOME` | `finished` | `finished \| failed \| rejected \| rejected_not_checked` |
-| `DEPOSIT_DELAY_WAITING_TO_CONFIRMING` | `3000` | ms between transitions |
-| `DEPOSIT_DELAY_CONFIRMING_TO_CONFIRMED` | `4000` | |
-| `DEPOSIT_DELAY_CONFIRMED_TO_SENDING` | `2000` | |
-| `DEPOSIT_DELAY_SENDING_TO_FINISHED` | `3000` | |
-| `PAYOUT_DELAY_CREATING_TO_WAITING` | `3000` | |
-| `PAYOUT_DELAY_WAITING_TO_CONFIRMING` | `4000` | |
-| `PAYOUT_DELAY_CONFIRMING_TO_SENDING` | `3000` | |
-| `PAYOUT_DELAY_SENDING_TO_FINISHED` | `4000` | |
+| `DEPOSIT_CONFIRM_DELAY_MS` | `3000` | Delay before the deposit `confirming` webhook |
+| `DEPOSIT_FINAL_DELAY_MS` | `8000` | Delay before the final deposit webhook |
+| `DEPOSIT_FINAL_STATUS` | `finished` | `finished \| failed \| expired \| refunded \| partially_paid` |
+| `PAYOUT_WEBHOOK_DELAY_MS` | `5000` | Delay before the payout webhook after verify |
+| `PAYOUT_FINAL_STATUS` | `finished` | `finished \| failed \| rejected \| rejected_not_checked` |
 
 ---
 
@@ -91,7 +82,7 @@ These are identical to the real NowPayments API — your payment service calls t
 
 ## Control panel endpoints
 
-Use these to override auto-flow or trigger specific scenarios.
+Use these to inspect state, fire webhooks manually, or change runtime behavior.
 
 ### State
 
@@ -129,20 +120,18 @@ POST /control/payout-webhook
 }
 ```
 
-### Auto-flow control
+### Runtime config
 
 ```bash
-# Start/restart auto-flow for a specific deposit
-POST /control/deposits/:orderID/auto-flow
-{ "outcome": "failed" }           # finished | failed | expired | partially_paid
-
-# Start/restart auto-flow for a specific payout
-POST /control/payouts/:batchID/auto-flow
-{ "outcome": "rejected" }         # finished | failed | rejected | rejected_not_checked
-
-# Cancel pending auto-flow (freeze at current status)
-POST /control/deposits/:orderID/cancel-flow
-POST /control/payouts/:batchID/cancel-flow
+# Update the current runtime behaviour
+POST /control/config
+{
+  "depositFinalStatus": "failed",
+  "payoutFinalStatus": "rejected",
+  "depositConfirmDelayMs": 500,
+  "depositFinalDelayMs": 1000,
+  "payoutWebhookDelayMs": 1500
+}
 ```
 
 ### Direct status override (no webhook)
@@ -159,7 +148,7 @@ POST /control/payouts/:batchID/set-status
 
 ## Test scenarios
 
-### Default (auto-flow=finished)
+### Default flow
 
 Just call your payment service normally — everything happens automatically:
 
@@ -169,20 +158,20 @@ curl -X POST http://localhost:8099/api/v1/nowpayment/deposit \
   -H "X-User-ID: user-123" -H "Content-Type: application/json" \
   -d '{"packageId":"PKG_UUID","isPromotion":false}'
 
-# Watch the fake server logs — it will fire confirming → confirmed → sending → finished
+# Watch the fake server logs — it will fire confirming, then the configured final status
 # Your payment service gets each webhook and the final "finished" triggers AddBalance
 ```
 
 ### Test failure path
 
 ```bash
-# Set the default outcome to failed before running a test
-DEFAULT_DEPOSIT_OUTCOME=failed npm start
+# Set the final deposit status to failed before running a test
+DEPOSIT_FINAL_STATUS=failed npm start
 
-# Or override for a specific deposit mid-flow:
-curl -X POST http://localhost:4000/control/deposits/ORDER_ID/auto-flow \
+# Or override runtime behaviour while the server is running:
+curl -X POST http://localhost:4000/control/config \
   -H "Content-Type: application/json" \
-  -d '{"outcome":"failed"}'
+  -d '{"depositFinalStatus":"failed"}'
 ```
 
 ### Test idempotency (duplicate webhooks)
@@ -212,23 +201,16 @@ NOW_PAY_IPN_SECRET=my-test-secret
 ### Speed up timers for fast CI
 
 ```bash
-DEPOSIT_DELAY_WAITING_TO_CONFIRMING=500 \
-DEPOSIT_DELAY_CONFIRMING_TO_CONFIRMED=500 \
-DEPOSIT_DELAY_CONFIRMED_TO_SENDING=500 \
-DEPOSIT_DELAY_SENDING_TO_FINISHED=500 \
-PAYOUT_DELAY_CREATING_TO_WAITING=500 \
-PAYOUT_DELAY_WAITING_TO_CONFIRMING=500 \
-PAYOUT_DELAY_CONFIRMING_TO_SENDING=500 \
-PAYOUT_DELAY_SENDING_TO_FINISHED=500 \
+DEPOSIT_CONFIRM_DELAY_MS=500 \
+DEPOSIT_FINAL_DELAY_MS=500 \
+PAYOUT_WEBHOOK_DELAY_MS=500 \
 npm start
 ```
 
-### Disable auto-flow (manual control only)
+### Manual control only
 
 ```bash
-AUTO_FLOW=false npm start
-
-# Then trigger manually after your test sets up state:
+# Start the server normally, then trigger webhooks manually after your test sets up state:
 curl -X POST http://localhost:4000/control/deposit-webhook \
   -H "Content-Type: application/json" \
   -d '{"order_id":"ORDER_ID","payment_status":"finished"}'
