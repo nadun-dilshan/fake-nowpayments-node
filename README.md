@@ -37,7 +37,7 @@ Your payment-service          fake-nowpayments
         │ ◀──── { id, invoice_url } ─│
         │                           │
   │                      [3s] │ fires webhook: status=confirming
-  │ POST /api/nowpayment/webhook ◀───────────────
+  │ POST /api/v1/nowpayment/webhook ◀────────────
   │                           │
   │                      [8s] │ fires webhook: status=finished ← AddBalance here
 ```
@@ -52,8 +52,8 @@ The payout webhook delay is configurable; the final webhook carries the configur
 | Variable | Default | Description |
 |---|---|---|
 | `PORT` | `4000` | Server port |
-| `DEPOSIT_WEBHOOK_URL` | `http://localhost:8099/api/nowpayment/webhook` | Deposit IPN target |
-| `PAYOUT_WEBHOOK_URL` | `http://localhost:8099/api/nowpayment/payout-webhook` | Payout IPN target |
+| `DEPOSIT_WEBHOOK_URL` | `http://localhost:8099/api/v1/nowpayment/webhook` | Deposit IPN target |
+| `PAYOUT_WEBHOOK_URL` | `http://localhost:8099/api/v1/nowpayment/payout-webhook` | Payout IPN target |
 | `IPN_SECRET` | `` | HMAC-SHA512 secret (blank = no signing) |
 | `DEPOSIT_CONFIRM_DELAY_MS` | `3000` | Delay before the deposit `confirming` webhook |
 | `DEPOSIT_FINAL_DELAY_MS` | `8000` | Delay before the final deposit webhook |
@@ -77,6 +77,7 @@ These are identical to the real NowPayments API — your payment service calls t
 | `POST` | `/v1/payout` | Creates payout + starts auto-flow |
 | `POST` | `/v1/payout/:id/verify` | Verify payout (accepts any code) |
 | `GET`  | `/v1/payout/:id` | Get payout state |
+| `GET`  | `/health` | Liveness check → `{ status: "ok" }` |
 
 ---
 
@@ -226,6 +227,7 @@ curl -X POST http://localhost:4000/control/deposit-webhook \
 | BTC | 0.0000154 |
 | ETH | 0.000330 |
 | BNBBSC | 0.00155 |
-| LTC | 0.0107 |
-| XRP | 1.562 |
-| DOGE | 6.25 |
+| LTC | 0.0105 |
+| XRP | 1.52 |
+| DOGE | 6.8 |
+| SOL | 0.0058 |
